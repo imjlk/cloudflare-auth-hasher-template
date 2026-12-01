@@ -1,0 +1,157 @@
+name: Dependabot generated files
+
+# Dependabot bumps lockfiles but not the files this repository generates from them, so CI's
+# drift checks fail on every such PR: `Cargo.lock` is an input of src/rust-wasm-kernel.build.json
+# (artifactSourceChecksum) and the committed Wasm kernel, and a wrangler bump changes the
+# generated worker-configuration.d.ts files. This regenerates them on the PR branch.
+#
+# Two jobs keep the write token away from the updated dependencies: `regenerate` runs the PR's
+# code (npm ci, cargo build) with a read-only token and no persisted credentials, and only
+# hands over a patch; `commit` runs none of the PR's code, applies the patch after checking it
+# touches only the generated paths, pushes, and dispatches CI on the new commit (a push made
+# with GITHUB_TOKEN does not start pull_request workflows by itself).
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+
+concurrency:
+  group: dependabot-generated-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GENERATED_PATHS: >-
+    src/rust-wasm-kernel.build.json
+    src/rust-wasm-kernel.wasm
+    worker-configuration.d.ts
+    examples/rpc-caller-worker/worker-configuration.d.ts
+    examples/better-auth-worker/worker-configuration.d.ts
+
+jobs:
+  regenerate:
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout PR head
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Regenerate worker types
+        run: |
+          npm run types
+          npm run types:examples
+
+      - name: Rebuild committed Wasm artifact with default preset
+        run: npm run build:artifact
+
+      - name: Collect generated changes
+        id: diff
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086
+          git diff --binary -- $GENERATED_PATHS > generated.patch
+          if [ -s generated.patch ]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- $GENERATED_PATHS
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Generated files are already up to date."
+          fi
+
+      - name: Upload patch
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: generated-patch
+          path: generated.patch
+          retention-days: 3
+
+  commit:
+    needs: regenerate
+    if: needs.regenerate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+
+      - name: Stop if the branch moved
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "Branch is at $actual, not $EXPECTED_SHA; a newer run will regenerate it."
+            exit 1
+          fi
+
+      - name: Download patch
+        uses: actions/download-artifact@v8
+        with:
+          name: generated-patch
+
+      - name: Apply patch to generated paths only
+        run: |
+          set -euo pipefail
+          allowed=" $(echo $GENERATED_PATHS) "
+          git apply --numstat generated.patch | while IFS=$'\t' read -r _ _ path; do
+            case "$allowed" in
+              *" $path "*) ;;
+              *) echo "Refusing patch: it touches $path" >&2; exit 1 ;;
+            esac
+          done
+          git apply --binary generated.patch
+          rm -- generated.patch
+
+      - name: Commit and push
+        env:
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # shellcheck disable=SC2086
+          git add -- $GENERATED_PATHS
+          git commit -m "chore: regenerate generated files for the dependency update"
+          git push origin "HEAD:$HEAD_REF"
+
+      - name: Run CI on the new commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: gh workflow run ci.yml --ref "$HEAD_REF"
