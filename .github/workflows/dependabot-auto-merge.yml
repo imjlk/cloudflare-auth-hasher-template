@@ -36,7 +36,7 @@ jobs:
           gh pr edit "$PR_URL" --add-label "automerge"
 
   merge-candidate:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'pull_request'
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
       - name: Merge eligible Dependabot PR after green CI

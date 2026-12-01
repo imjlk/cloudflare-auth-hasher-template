@@ -5,6 +5,8 @@ on:
     branches:
       - main
   pull_request:
+  # Dispatched by dependabot-generated.yml after it pushes regenerated files to a Dependabot PR.
+  workflow_dispatch:
 
 jobs:
   validate:
