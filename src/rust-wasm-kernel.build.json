@@ -1,6 +1,6 @@
 {
   "artifactPreset": "standard-2026q1",
-  "artifactSourceChecksum": "e4b470265365e80cbb01d1778e571a8c9c1a116b4569f8c55d17b1fcb2d00028",
+  "artifactSourceChecksum": "11200e231ed7b42bfc45564e282b287a609f197a9f91c8573239ac2dce64e13d",
   "generatedBy": "npm run build:artifact",
   "inputs": [
     "Cargo.lock",
